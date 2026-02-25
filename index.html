@@ -121,6 +121,7 @@ main{max-width:720px;margin:0 auto;padding:14px 14px 110px;}
 .month-title{font-size:16px;font-weight:700;letter-spacing:-.3px;}
 .month-info{display:flex;gap:10px;align-items:baseline;}
 .month-total{font-family:var(--mono);font-size:13px;color:var(--pink);}
+.month-recv{font-family:var(--mono);font-size:13px;color:var(--green);}
 .month-untagged{font-family:var(--mono);font-size:10px;color:var(--amber);}
 .payment-list{display:flex;flex-direction:column;gap:7px;}
 
@@ -143,6 +144,9 @@ main{max-width:720px;margin:0 auto;padding:14px 14px 110px;}
 .payment-card.untagged{border-color:rgba(255,107,157,.18);}
 .pay-name{font-weight:700;font-size:14px;grid-column:1;padding-right:26px;}
 .pay-amt{font-family:var(--mono);font-size:15px;color:var(--red);grid-column:2;grid-row:1;text-align:right;}
+.pay-amt.credit{color:var(--green);}
+.payment-card.credit::before{background:var(--green);opacity:1;}
+.payment-card.credit{border-color:rgba(74,222,128,.18);}
 .pay-meta{font-family:var(--mono);font-size:11px;color:var(--muted);grid-column:1;margin-top:1px;}
 .pay-tag{font-family:var(--mono);font-size:11px;grid-column:2;grid-row:2;text-align:right;}
 .pay-tag.set{color:var(--green);}
@@ -259,7 +263,8 @@ main{max-width:720px;margin:0 auto;padding:14px 14px 110px;}
     <div class="logo">Pay<em>Log</em></div>
     <div class="hstats">
       <div class="hstat"><strong id="s-count">0</strong>payments</div>
-      <div class="hstat"><strong id="s-total">₹0</strong>this month</div>
+      <div class="hstat"><strong id="s-spent">₹0</strong>spent</div>
+      <div class="hstat"><strong id="s-recv">₹0</strong>received</div>
     </div>
   </div>
 </header>
@@ -323,6 +328,11 @@ main{max-width:720px;margin:0 auto;padding:14px 14px 110px;}
       <div class="chip" data-v="Subscription">📱 Subscription</div>
       <div class="chip" data-v="Education">📚 Education</div>
       <div class="chip" data-v="Fuel">⛽ Fuel</div>
+      <div class="chip" data-v="Salary">💼 Salary</div>
+      <div class="chip" data-v="Freelance">🧑‍💻 Freelance</div>
+      <div class="chip" data-v="Refund">↩️ Refund</div>
+      <div class="chip" data-v="Cashback">🎁 Cashback</div>
+      <div class="chip" data-v="Received from friend">🤝 From friend</div>
     </div>
     <input class="custom-in" id="custom-in" type="text" placeholder="Or type your own…"/>
     <div class="s-actions">
@@ -406,8 +416,8 @@ async function hackTap(e) {
       return;
     }
 
-    // Check if it looks like a UPI payment
-    const isUPI = /(?:debited|paid|sent|transferred|deducted)/i.test(text) &&
+    // Check if it looks like a UPI payment (debit or credit)
+    const isUPI = /(?:debited|paid|sent|transferred|deducted|credited|received|refund|cashback)/i.test(text) &&
                   /(?:Rs\.?|INR|₹)\s*[\d,]+/i.test(text);
 
     if (!isUPI) {
@@ -479,21 +489,66 @@ function parseBlock(txt) {
   if(!am)return null;
   const amount=parseFloat(am[1].replace(/,/g,''));
   if(!amount||amount<=0)return null;
-  if(!/debited|sent|paid|transferred|deducted|spent|purchase/i.test(txt))return null;
 
-  let merchant='Unknown';
-  const vpa=txt.match(/(?:to\s+VPA|VPA)\s*:?\s*([a-zA-Z0-9._\-]+@[a-zA-Z]+)/i);
-  const tom=txt.match(/(?:to|paid\s+to|payee)\s+([A-Z][A-Za-z0-9\s&.'\-]{1,28}?)(?:\s+on\s+|\.|,|via|UPI|Ref|\n)/i);
-  const atm=txt.match(/at\s+([A-Z][A-Za-z0-9\s&.'\-]{2,24}?)(?:\s+on\s+|\.|,|UPI|\n)/i);
-  if(vpa){merchant=vpa[1].split('@')[0].replace(/[._\-\d]+/g,' ').trim().replace(/\b\w/g,c=>c.toUpperCase());}
-  else if(tom){merchant=tom[1].trim();}
-  else if(atm){merchant=atm[1].trim();}
-  merchant=merchant.replace(/\s+/g,' ').trim()||'Unknown';
+  // Detect direction: debit or credit
+  const isDebit  = /debited|sent|paid|transferred|deducted|spent|purchase/i.test(txt);
+  const isCredit = /credited|received|added|refund|cashback/i.test(txt);
+  if(!isDebit && !isCredit) return null;
+  const type = isCredit ? 'credit' : 'debit';
 
+  // ── Merchant / counterparty extraction ──
+  // Priority order:
+  // 1. Full UPI VPA (e.g. zomato@icici, 9876543210@ybl)
+  // 2. Name before "on"/"via" in "to NAME on date"
+  // 3. Name after "at" for POS
+  // 4. "from NAME" for credits
+  // 5. Raw VPA handle cleaned up
+  // 6. Full UPI ID as-is (never "Unknown")
+
+  let merchant = '';
+  let upiId = '';
+
+  // Extract any VPA present
+  const vpaMatch = txt.match(/(?:to|from|VPA|UPI\s*ID)\s*:?\s*([a-zA-Z0-9._\-]+@[a-zA-Z]{2,})/i)
+                || txt.match(/([a-zA-Z0-9._\-]{3,}@[a-zA-Z]{2,})/); // bare VPA anywhere
+  if(vpaMatch) upiId = vpaMatch[1];
+
+  // Named merchant patterns
+  const toName   = txt.match(/(?:to|paid\s+to|payee)\s+([A-Z][A-Za-z0-9\s&.'\-]{1,30}?)(?:\s+on\s+|\s+via\s+|\s+using\s+|\.|,|UPI|Ref|\n|$)/i);
+  const atName   = txt.match(/at\s+([A-Z][A-Za-z0-9\s&.'\-]{2,28}?)(?:\s+on\s+|\.|,|UPI|\n|$)/i);
+  const fromName = txt.match(/(?:from|received\s+from)\s+([A-Z][A-Za-z0-9\s&.'\-]{1,30}?)(?:\s+on\s+|\s+via\s+|\.|,|UPI|Ref|\n|$)/i);
+
+  if(toName && type==='debit')        merchant = toName[1].trim();
+  else if(atName && type==='debit')   merchant = atName[1].trim();
+  else if(fromName && type==='credit') merchant = fromName[1].trim();
+
+  // Clean up merchant name
+  merchant = merchant.replace(/\s+/g,' ').trim();
+
+  // If we got a UPI ID but no clean name, derive name from VPA handle
+  if(!merchant && upiId) {
+    const handle = upiId.split('@')[0];
+    // Turn "zomato", "9876543210", "raj.kumar" into readable form
+    const isPhone = /^\d{10}$/.test(handle);
+    if(isPhone) {
+      merchant = upiId; // show full UPI ID for phone numbers
+    } else {
+      // Clean handle: remove dots/underscores/numbers, title-case
+      merchant = handle.replace(/[._\-]/g,' ').replace(/\d+/g,' ').replace(/\s+/g,' ').trim();
+      merchant = merchant.replace(/\b\w/g,c=>c.toUpperCase());
+      if(!merchant) merchant = upiId; // absolute fallback: show full UPI ID
+    }
+  }
+
+  // Absolute last resort: show UPI ID or generic label
+  if(!merchant) merchant = upiId || 'UPI Payment';
+
+  // ── Account ──
   let account='';
   const acc=txt.match(/(?:a\/c|account|acct)[:\s]*[xX*]{0,4}(\d{4,6})/i);
   if(acc)account='XX'+acc[1].slice(-4);
 
+  // ── App ──
   let via='';
   if(/phonepe|phone\s*pe/i.test(txt))via='PhonePe';
   else if(/gpay|google\s*pay/i.test(txt))via='GPay';
@@ -501,6 +556,7 @@ function parseBlock(txt) {
   else if(/bhim/i.test(txt))via='BHIM';
   else if(/upi/i.test(txt))via='UPI';
 
+  // ── Date ──
   let timestamp=Date.now();
   const dm=txt.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
   const tm=txt.match(/(\d{1,2}:\d{2}(?::\d{2})?)\s*(AM|PM)?/i);
@@ -510,11 +566,12 @@ function parseBlock(txt) {
     if(!isNaN(dt))timestamp=dt.getTime();
   }
 
+  // ── Ref ──
   let ref='';
   const rm=txt.match(/(?:UPI\s*Ref|Ref\s*No\.?|Txn\s*ID|Transaction\s*ID)[:\s#]*(\d{6,20})/i);
   if(rm)ref=rm[1];
 
-  return{id:'p'+Date.now()+Math.random().toString(36).slice(2,5),amount,merchant,account,via,timestamp,ref,purpose:''};
+  return{id:'p'+Date.now()+Math.random().toString(36).slice(2,5),amount,merchant,upiId,account,via,timestamp,ref,type,purpose:''};
 }
 
 function ingest(text){
@@ -541,7 +598,8 @@ function render(){
   const now=new Date();
   const tm=payments.filter(p=>{const d=new Date(p.timestamp);return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();});
   document.getElementById('s-count').textContent=payments.length;
-  document.getElementById('s-total').textContent='₹'+tm.reduce((s,p)=>s+p.amount,0).toLocaleString('en-IN',{maximumFractionDigits:0});
+  document.getElementById('s-spent').textContent='₹'+tm.filter(p=>p.type!=='credit').reduce((s,p)=>s+p.amount,0).toLocaleString('en-IN',{maximumFractionDigits:0});
+  document.getElementById('s-recv').textContent='₹'+tm.filter(p=>p.type==='credit').reduce((s,p)=>s+p.amount,0).toLocaleString('en-IN',{maximumFractionDigits:0});
 
   if(!payments.length){
     c.innerHTML=`<div class="empty">
@@ -557,8 +615,10 @@ function render(){
     const d=new Date(p.timestamp);
     const key=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
     const lbl=d.toLocaleString('en-IN',{month:'long',year:'numeric'});
-    if(!groups[key])groups[key]={lbl,items:[],total:0,untagged:0};
-    groups[key].items.push(p);groups[key].total+=p.amount;
+    if(!groups[key])groups[key]={lbl,items:[],spent:0,recv:0,untagged:0};
+    groups[key].items.push(p);
+    if(p.type==='credit') groups[key].recv+=p.amount;
+    else groups[key].spent+=p.amount;
     if(!p.purpose)groups[key].untagged++;
   });
 
@@ -571,7 +631,8 @@ function render(){
         '<div class="month-title">'+g.lbl+'</div>'+
         '<div class="month-info">'+
           (g.untagged?'<div class="month-untagged">'+g.untagged+' untagged</div>':'')+
-          '<div class="month-total">₹'+g.total.toLocaleString('en-IN',{maximumFractionDigits:0})+'</div>'+
+          (g.recv>0?'<div class="month-recv">+₹'+g.recv.toLocaleString('en-IN',{maximumFractionDigits:0})+'</div>':'')+
+          '<div class="month-total">−₹'+g.spent.toLocaleString('en-IN',{maximumFractionDigits:0})+'</div>'+
         '</div>'+
       '</div>'+
       '<div class="payment-list" id="ml-'+key+'"></div>';
@@ -579,16 +640,22 @@ function render(){
     const list=sec.querySelector('#ml-'+key);
     g.items.forEach(p=>{
       const d=new Date(p.timestamp);
+      const isCredit=p.type==='credit';
+      // Show UPI ID in meta if available and different from merchant
+      const upiLabel = p.upiId && p.upiId !== p.merchant ? p.upiId : '';
       const meta=[
         d.toLocaleDateString('en-IN',{day:'2-digit',month:'short'})+' '+d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}),
+        upiLabel,
         p.account,p.via
       ].filter(Boolean).join(' · ');
       const card=document.createElement('div');
-      card.className='payment-card'+(p.purpose?'':' untagged');
+      card.className='payment-card'+(p.purpose?'':' untagged')+(isCredit?' credit':'');
       card.innerHTML=
         '<button class="del" onclick="del(\''+p.id+'\',event)">✕</button>'+
         '<div class="pay-name">'+esc(p.merchant)+'</div>'+
-        '<div class="pay-amt">−₹'+p.amount.toLocaleString('en-IN',{minimumFractionDigits:2})+'</div>'+
+        '<div class="pay-amt '+(isCredit?'credit':'')+'">'+
+          (isCredit?'+':'−')+'₹'+p.amount.toLocaleString('en-IN',{minimumFractionDigits:2})+
+        '</div>'+
         '<div class="pay-meta">'+esc(meta)+'</div>'+
         '<div class="pay-tag '+(p.purpose?'set':'unset')+'">'+
           (p.purpose?esc(p.purpose):'<span class="badge">tag it →</span>')+
@@ -612,7 +679,8 @@ function showSheet(id){
   const p=payments.find(x=>x.id===id);if(!p){closeModal();return;}
   currentId=id;
   document.getElementById('sm').textContent=p.merchant;
-  document.getElementById('sa').textContent='−₹'+p.amount.toLocaleString('en-IN',{minimumFractionDigits:2});
+  document.getElementById('sa').textContent=(p.type==='credit'?'+':'−')+'₹'+p.amount.toLocaleString('en-IN',{minimumFractionDigits:2});
+  document.getElementById('sa').style.color=p.type==='credit'?'var(--green)':'var(--red)';
   const d=new Date(p.timestamp);
   document.getElementById('smt').textContent=
     [d.toLocaleString('en-IN',{dateStyle:'medium',timeStyle:'short'}),p.account,p.via].filter(Boolean).join(' · ');
