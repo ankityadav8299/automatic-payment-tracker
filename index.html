@@ -556,14 +556,61 @@ function parseBlock(txt) {
   else if(/bhim/i.test(txt))via='BHIM';
   else if(/upi/i.test(txt))via='UPI';
 
-  // ── Date ──
-  let timestamp=Date.now();
-  const dm=txt.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
-  const tm=txt.match(/(\d{1,2}:\d{2}(?::\d{2})?)\s*(AM|PM)?/i);
-  if(dm){
-    let[,d,m,y]=dm;if(y.length===2)y='20'+y;
-    const dt=new Date(y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0')+(tm?' '+tm[0]:''));
-    if(!isNaN(dt))timestamp=dt.getTime();
+  // ── Date + Time (extracted from SMS, never use entry time if avoidable) ──
+  let timestamp = Date.now();
+
+  // Try to extract time first (HH:MM or HH:MM:SS, with optional AM/PM)
+  const timeMatch = txt.match(/\b(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\b/i);
+  let timeStr = '';
+  if (timeMatch) {
+    let [, hh, mm, ss, ampm] = timeMatch;
+    let h = parseInt(hh);
+    if (ampm) {
+      if (/PM/i.test(ampm) && h < 12) h += 12;
+      if (/AM/i.test(ampm) && h === 12) h = 0;
+    }
+    timeStr = String(h).padStart(2,'0') + ':' + mm + ':' + (ss||'00');
+  }
+
+  // Pattern 1: DD-MM-YYYY or DD/MM/YYYY or DD-MM-YY
+  const p1 = txt.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/);
+  // Pattern 2: DD Mon YYYY or DD-Mon-YYYY or DD Mon YY (e.g. "25 Feb 2025", "03-Jan-25")
+  const p2 = txt.match(/\b(\d{1,2})[\s\-](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-,]*(\d{2,4})\b/i);
+  // Pattern 3: Mon DD, YYYY (e.g. "Feb 25, 2025")
+  const p3 = txt.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-,]+(\d{1,2})[,\s]+(\d{4})\b/i);
+  // Pattern 4: YYYY-MM-DD (ISO)
+  const p4 = txt.match(/\b(20\d{2})[\/\-](\d{2})[\/\-](\d{2})\b/);
+
+  const months = {jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12};
+
+  let dateStr = '';
+  if (p4) {
+    dateStr = p4[1]+'-'+p4[2]+'-'+p4[3];
+  } else if (p2) {
+    let [,d,mon,y] = p2;
+    if (y.length===2) y='20'+y;
+    const mNum = months[mon.slice(0,3).toLowerCase()];
+    if (mNum) dateStr = y+'-'+String(mNum).padStart(2,'0')+'-'+d.padStart(2,'0');
+  } else if (p3) {
+    let [,mon,d,y] = p3;
+    const mNum = months[mon.slice(0,3).toLowerCase()];
+    if (mNum) dateStr = y+'-'+String(mNum).padStart(2,'0')+'-'+d.padStart(2,'0');
+  } else if (p1) {
+    let [,d,m,y] = p1;
+    if (y.length===2) y='20'+y;
+    dateStr = y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0');
+  }
+
+  if (dateStr) {
+    const full = dateStr + (timeStr ? 'T'+timeStr : 'T00:00:00');
+    const dt = new Date(full);
+    if (!isNaN(dt)) timestamp = dt.getTime();
+  } else if (timeStr) {
+    // We have time but no date — use today's date with the SMS time
+    const today = new Date();
+    const full = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0')+'T'+timeStr;
+    const dt = new Date(full);
+    if (!isNaN(dt)) timestamp = dt.getTime();
   }
 
   // ── Ref ──
